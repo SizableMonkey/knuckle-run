@@ -42,8 +42,8 @@ The game runs inside the Quest's built-in browser. You don't need developer mode
    ```
    If Windows asks whether to allow Node.js on networks, allow **Private networks**.
 2. Put the Quest on the **same Wi-Fi** as this PC.
-3. In the Quest, open **Browser** and go to the `https://…:8443` address the server prints
-   (for this PC: `https://192.168.1.50:8443`).
+3. In the Quest, open **Browser** and go to the `https://…:8443` address the server prints,
+   for example `https://192.168.1.50:8443` (yours will be your PC's local IP address).
 4. The browser warns that the connection isn't private, because the certificate is self-signed.
    Choose **Advanced → Proceed**. You only need to do this once.
 5. Press **Enter VR**.
@@ -51,7 +51,8 @@ The game runs inside the Quest's built-in browser. You don't need developer mode
 The PC only serves the files. Once the page has loaded, the game runs entirely on the headset.
 
 If your PC's IP address changes, the certificate still works. You may just see the warning again.
-To make a new certificate:
+To make a new certificate, replace `192.168.1.50` with your PC's local IP address
+(run `ipconfig` and look for the IPv4 address):
 
 ```powershell
 & "C:\Program Files\Git\mingw64\bin\openssl.exe" req -x509 -newkey rsa:2048 -nodes -keyout certs/key.pem -out certs/cert.pem -days 825 -subj "/CN=knuckle-run" -addext "subjectAltName=IP:192.168.1.50,IP:127.0.0.1,DNS:localhost"

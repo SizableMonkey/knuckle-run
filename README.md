@@ -1,5 +1,7 @@
 # Knuckle Run
 
+**Play:** open https://sizablemonkey.github.io/knuckle-run/ in the Meta Quest Browser and press **Enter VR**.
+
 A VR movement school for Meta Quest. You move only with your arms: push the world and it pushes you back.
 There are 11 lessons. Each has an instruction board and a ghost that acts out the move. Ghost hands
 turn yellow when they touch a surface, and a ring marks each spot where they plant.

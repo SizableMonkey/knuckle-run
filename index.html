@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Knuckle Run</title>
+  <style>
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #cdeeff; font-family: system-ui, sans-serif; }
+    #app { position: fixed; inset: 0; }
+    #overlay {
+      position: fixed; left: 16px; top: 16px; max-width: 420px; padding: 20px 22px;
+      background: rgba(18, 28, 48, 0.9); color: #dfe8f5; border-radius: 16px; line-height: 1.45;
+    }
+    #overlay h1 { margin: 0 0 4px; color: #fff; font-size: 28px; }
+    #overlay p { margin: 6px 0; font-size: 15px; }
+    #overlay .keys { color: #9fb3cc; font-size: 13px; }
+    #enter-vr {
+      margin-top: 12px; width: 100%; padding: 14px; font-size: 20px; font-weight: 700; border: 0; border-radius: 12px;
+      background: #ffb347; color: #1b1b1b; cursor: pointer;
+    }
+    #enter-vr:disabled { background: #556; color: #aab; cursor: default; }
+    body.in-vr #overlay { display: none; }
+  </style>
+  <script type="importmap">{ "imports": { "three": "./vendor/three.module.js" } }</script>
+</head>
+<body>
+  <div id="app"></div>
+  <div id="overlay">
+    <h1>Knuckle Run</h1>
+    <p>A VR movement school. Move only with your arms: push the world and it pushes you back. 11 lessons, each with ghost hands that show the move.</p>
+    <button id="enter-vr" disabled>Enter VR</button>
+    <p id="xr-status">Checking for VR…</p>
+    <p class="keys">Desktop preview: drag to look · WASD/QE to fly · N/P change lesson · G ghost on/off</p>
+  </div>
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>

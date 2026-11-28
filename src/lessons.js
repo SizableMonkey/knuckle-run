@@ -1,6 +1,6 @@
 // Lesson islands. Coordinates are local: the ground top is y = 0, you spawn at (0, 0, 1.5) and face -z.
 import * as THREE from 'three';
-import { EYE as E, HR, V, run, wallRun, climb, chimney, ceilingRun, hold, reach, pause, sequence, runJump } from './ghost.js';
+import { EYE as E, HR, V, run, wallRun, climb, faceClimb, chimney, ceilingRun, hold, reach, pause, sequence, runJump } from './ghost.js';
 
 export const LESSON_SPACING = 70;
 
@@ -17,13 +17,44 @@ export const SURFACES = {
 
 const finish = (seg) => [seg, pause(seg, 1.2)];
 
+// Run up and flick so the eyes land exactly at `land`. Works out the take-off point from the same take-off
+// push and flight that runJump uses (push lasts 0.14 s, launch is 1.1x the run speed).
+function hopTo(from, land, { speed = 2.6, vy = 3.0, reach = 0.2 } = {}) {
+  const g = 9.8, boost = 1.1, push = 0.14;
+  const vyb = vy * boost;
+  const drop = from.y + vy * push - land.y;
+  const t = (vyb + Math.sqrt(vyb * vyb + 2 * g * drop)) / g;
+  const dir = land.clone().sub(from).setY(0).normalize();
+  const takeoff = land.clone().addScaledVector(dir, -(speed * push + speed * boost * t));
+  takeoff.y = from.y;
+  return runJump({ from, takeoff, speed, vy, landY: land.y, reach });
+}
+
+// A climbable tree: trunk, a spiral of branches, a platform near the top and decorative leaves.
+function tree(b, cx, cz, { height = 8, platform = true } = {}) {
+  b('trunk', cx - 0.4, 0, cz + 0.4, cx + 0.4, height, cz - 0.4);
+  if (platform) b('wood', cx + 0.4, height - 0.4, cz + 1.0, cx + 2.8, height - 0.1, cz - 1.2);
+  const n = Math.floor((height - 0.8) / 0.8);
+  for (let k = 0; k < n; k++) {
+    const y = 0.8 + 0.8 * k, t = 0.16;
+    switch (k % 4) {
+      case 0: b('wood', cx - 0.12, y, cz + 0.4, cx + 0.12, y + t, cz + 1.3); break;
+      case 1: b('wood', cx + 0.4, y, cz - 0.12, cx + 1.4, y + t, cz + 0.12); break;
+      case 2: b('wood', cx - 0.12, y, cz - 0.4, cx + 0.12, y + t, cz - 1.3); break;
+      case 3: b('wood', cx - 1.4, y, cz - 0.12, cx - 0.4, y + t, cz + 0.12); break;
+    }
+  }
+  b('leaves', cx - 2.5, height + 1.2, cz + 2.3, cx + 2.5, height + 3, cz - 2.5);
+  b('leaves', cx - 1.6, height + 3, cz + 1.4, cx + 1.6, height + 4, cz - 1.6);
+}
+
 export const LESSONS = [
   {
     title: 'Short, fast pushes',
     lines: [
       'Plant a hand on the ground and pull it back past your body. The ground stays put, so YOU move.',
-      'Keep your hands low and make quick, short pushes. Big slow circles are slow.',
-      'Lift each hand clear of the ground before you swing it forward again.',
+      'Keep pressing slightly down as you pull. A hand that stops pressing lets go.',
+      'Quick, short pushes beat big slow circles. Lift each hand clear before swinging it forward.',
     ],
     challenge: 'Run down the lane to the ring.',
     tip: 'Tip: turn with your real body. Snap turn is on the right stick if you need it.',
@@ -43,8 +74,8 @@ export const LESSONS = [
   {
     title: 'Flicks',
     lines: [
-      'Your launch speed comes from how fast your hands moved you right before you let go.',
-      'On your last push, snap your wrists down and back hard, like flicking water off your hands.',
+      'When you let go, you keep the speed of your last few pushes plus 10%, up to 6.5 m/s.',
+      'So make your LAST push the fastest: snap your wrists down and back hard, like flicking water off.',
       'The watch on your left wrist shows your launch speed.',
     ],
     challenge: 'Run and jump the gap. Aim for a launch of 4.5 m/s or more.',
@@ -63,9 +94,9 @@ export const LESSONS = [
   {
     title: 'Wall running',
     lines: [
-      'Push off the wall with both hands, angled slightly DOWN and BACK.',
-      'Pushing down keeps you up. Pushing back moves you forward.',
-      'Lean toward the wall and keep a steady rhythm. Do not stop.',
+      'Push off the wall with your hands angled DOWN and BACK: down keeps you up, back moves you forward.',
+      'Slap, don\'t shove. Pushing hard INTO the wall throws you away from it.',
+      'Keep a steady rhythm and do not stop.',
     ],
     challenge: 'Cross the gap by running along the wall on your right.',
     par: 7,
@@ -85,9 +116,9 @@ export const LESSONS = [
   {
     title: 'Wall climbing',
     lines: [
-      'Reach up, plant a hand on the wall, and pull it straight DOWN.',
-      'Quick slaps beat slow pulls. Alternate hands.',
-      'At the top, put your hands on the top surface and push down to get over.',
+      'Climbing is a string of quick slaps: reach up, slap the wall, and yank your hand straight DOWN fast.',
+      'Barely press in. Each slap launches you up; shoving into the wall pushes you off it.',
+      'Lean your head toward the wall between slaps. At the top, push down on the top surface to get over.',
     ],
     challenge: 'Climb the wall.',
     par: 8,
@@ -98,16 +129,75 @@ export const LESSONS = [
     goal: { c: [0, 4.1, -9.5], s: [5, 2, 3] },
     demo() {
       const a = run({ from: V(0, E, 0), to: V(0, E, -5.5), speed: 3 });
-      const c = climb({ from: V(0, E, -5.5), to: V(0, 3.35, -5.5), axis: 'z', value: -6, normal: V(0, 0, 1) });
+      const c = climb({ from: V(0, E, -5.5), to: V(0, 3.35, -5.5), axis: 'z', value: -6, normal: V(0, 0, 1), topY: 3.2 });
       const o = run({ from: V(0, 3.35, -5.5), to: V(0, 3.2 + E, -9.5), speed: 2.5, reach: 0.6, floorAt: () => 3.2 });
+      return sequence([a, c, ...finish(o)]);
+    },
+  },
+  {
+    title: 'Pillar climbing',
+    lines: [
+      'Put one hand on each SIDE of the pillar, like you are hugging it.',
+      'Squeeze in a little and slap down. The two sides push you in opposite directions, so you go straight up.',
+      'Alternate hands fast. Pillars are easier than flat walls because they never push you away.',
+    ],
+    challenge: 'Climb the tall pillar and get on top.',
+    tip: 'The short pillar on the right is for practice.',
+    par: 10,
+    build(b) {
+      b('ground', -3, -2, 4, 3.5, 0, -7);
+      b('stone', -0.35, 0, -4.2, 0.35, 4.5, -4.9);
+      b('wood', 2.0, 0, -3.2, 2.6, 1.8, -3.8);
+    },
+    goal: { c: [0, 5.25, -4.55], s: [1.4, 1.3, 1.4] },
+    demo() {
+      const at = V(0, E, -3.88);
+      const a = run({ from: V(0, E, 0), to: at, speed: 3 });
+      const c = faceClimb({
+        from: at, to: V(0, 4.6, -3.88), topY: 4.5,
+        faces: [
+          { normal: V(-1, 0, 0), axis: 'x', value: -0.35, offset: V(-0.41, 0, -0.67) },
+          { normal: V(1, 0, 0), axis: 'x', value: 0.35, offset: V(0.41, 0, -0.67) },
+        ],
+      });
+      const o = run({ from: V(0, 4.6, -3.88), to: V(0, 4.5 + E, -4.55), speed: 1.2, reach: 0.4, floorAt: () => 4.5 });
+      return sequence([a, c, ...finish(o)]);
+    },
+  },
+  {
+    title: 'Corner climbing',
+    lines: [
+      'Inside corners are the fastest way up a tall wall. Face the corner, one hand on each wall.',
+      'Each slap pushes you off one wall and into the other, so you stay in the corner and keep rising.',
+      'Quick alternating slaps, pulling DOWN. Do not stop halfway or you will slide back down.',
+    ],
+    challenge: 'Climb the corner to the top of the tower.',
+    par: 12,
+    build(b) {
+      b('ground', -3, -2, 4, 3.5, 0, -6);
+      b('stone', -3, 0, -6, 3.5, 5.5, -9);
+      b('wall', 1, 0, -3, 3.5, 5.5, -6);
+    },
+    goal: { c: [0, 6.3, -7.5], s: [4, 1.6, 2.6] },
+    demo() {
+      const at = V(0.62, E, -5.62);
+      const a = run({ from: V(0, E, 0), to: at, speed: 3 });
+      const c = faceClimb({
+        from: at, to: V(0.62, 5.65, -5.62), topY: 5.5,
+        faces: [
+          { normal: V(0, 0, 1), axis: 'z', value: -6, offset: V(-0.25, 0, -1) },
+          { normal: V(-1, 0, 0), axis: 'x', value: 1, offset: V(1, 0, -0.15) },
+        ],
+      });
+      const o = run({ from: V(0.62, 5.65, -5.62), to: V(0.3, 5.5 + E, -7.5), speed: 1.5, reach: 0.5, floorAt: () => 5.5 });
       return sequence([a, c, ...finish(o)]);
     },
   },
   {
     title: 'Chimney jumps',
     lines: [
-      'Between two close walls, push off one wall, then the other.',
-      'Push each wall down and slightly away from you to zig-zag upward.',
+      'Between two close walls, slap one wall, then the other.',
+      'Each slap pushes you toward the opposite wall. Use that: push down and slightly away to zig-zag up.',
       'Keep going: if both hands stop, you fall.',
     ],
     challenge: 'Climb the chimney to the top.',
@@ -121,7 +211,7 @@ export const LESSONS = [
     goal: { c: [0, 5.9, -9.3], s: [5, 1.8, 2.8] },
     demo() {
       const a = run({ from: V(0, E, 0), to: V(0, E, -7), speed: 3 });
-      const c = chimney({ from: V(0, E, -7), to: V(0, 5.15, -7), leftX: -0.7, rightX: 0.7 });
+      const c = chimney({ from: V(0, E, -7), to: V(0, 5.15, -7), leftX: -0.7, rightX: 0.7, topY: 5 });
       const o = run({ from: V(0, 5.15, -7), to: V(0, 5 + E, -9.3), speed: 2, reach: 0.6, floorAt: () => 5 });
       return sequence([a, c, ...finish(o)]);
     },
@@ -152,32 +242,20 @@ export const LESSONS = [
   {
     title: 'Tree climbing',
     lines: [
-      'Branches are handholds: plant on top of one and push down.',
-      'Any face can be climbed too, including the trunk itself.',
+      'Branches are handholds: slap down on top of one and you pop up.',
+      'The trunk works like a pillar: one hand each side and squeeze.',
       'Work your way round and up to the platform.',
     ],
     challenge: 'Climb to the platform at the top of the tree.',
     par: 12,
     build(b) {
       b('ground', -4, -2, 4, 4, 0, -8);
-      b('trunk', -0.4, 0, -4.4, 0.4, 8, -5.2);
-      b('wood', 0.4, 7.6, -3.8, 2.8, 7.9, -6.0);
-      for (let k = 0; k < 9; k++) {
-        const y = 0.8 + 0.8 * k, t = 0.16;
-        switch (k % 4) {
-          case 0: b('wood', -0.12, y, -4.4, 0.12, y + t, -3.5); break;
-          case 1: b('wood', 0.4, y, -4.92, 1.4, y + t, -4.68); break;
-          case 2: b('wood', -0.12, y, -5.2, 0.12, y + t, -6.1); break;
-          case 3: b('wood', -1.4, y, -4.92, -0.4, y + t, -4.68); break;
-        }
-      }
-      b('leaves', -2.5, 9.2, -2.5, 2.5, 11, -7.3);
-      b('leaves', -1.6, 11, -3.4, 1.6, 12, -6.4);
+      tree(b, 0, -4.8);
     },
     goal: { c: [1.6, 8.6, -4.9], s: [2.4, 1.3, 2.2] },
     demo() {
       const a = run({ from: V(0, E, 0), to: V(0, E, -3.85), speed: 3 });
-      const c = climb({ from: V(0, E, -3.85), to: V(0, 8.0, -3.85), axis: 'z', value: -4.4, normal: V(0, 0, 1), spread: 0.18, speed: 1.8 });
+      const c = climb({ from: V(0, E, -3.85), to: V(0, 8.0, -3.85), axis: 'z', value: -4.4, normal: V(0, 0, 1), spread: 0.18, speed: 1.8, topY: 8 });
       const o = run({ from: V(0, 8.0, -3.85), to: V(1.6, 7.9 + E, -4.9), speed: 1.6, reach: 0.5, floorAt: () => 7.9 });
       return sequence([a, c, ...finish(o)]);
     },
@@ -199,11 +277,11 @@ export const LESSONS = [
     },
     goal: { c: [0, 0.9, -18], s: [3, 2.4, 3] },
     demo() {
-      const hop = { speed: 3.6, vy: 2.4, landY: E };
+      const hop = { speed: 3.6, vy: 2.4, landY: E, reach: 0.25 };
       const s1 = run({ from: V(0, E, 0), to: V(0.2, E, -3.4), speed: 3 });
       const j1 = runJump({ from: V(0.2, E, -3.4), takeoff: V(-0.4, E, -5.8), ...hop });
       const s2 = run({ from: j1.end, to: V(-1.9, E, -9.0), speed: 2 });
-      const j2 = runJump({ from: V(-1.9, E, -9.0), takeoff: V(-1.1, E, -9.9), ...hop });
+      const j2 = runJump({ from: V(-1.9, E, -9.0), takeoff: V(-1.15, E, -9.75), ...hop });
       const s3 = run({ from: j2.end, to: V(2.0, E, -12.4), speed: 2 });
       const j3 = runJump({ from: V(2.0, E, -12.4), takeoff: V(1.6, E, -13.8), ...hop });
       const s4 = run({ from: j3.end, to: V(0, E, -18), speed: 2.5 });
@@ -211,10 +289,36 @@ export const LESSONS = [
     },
   },
   {
+    title: 'Pillar hops',
+    lines: [
+      'Small tops need small, controlled jumps: one or two pushes, then a firm flick.',
+      'Land with a hand slap. Touching anything kills your speed, so you will not slide off.',
+      'Each pillar is higher than the last, so flick up as well as forward.',
+    ],
+    challenge: 'Hop from pillar to pillar to the far platform.',
+    par: 10,
+    build(b) {
+      b('ground', -2, -2, 4, 2, 0, -2);
+      const tops = [[0.25, -4, 0.4], [-0.25, -6.6, 0.8], [0.25, -9.2, 1.2], [-0.25, -11.8, 0.8]];
+      for (const [x, z, h] of tops) b('stone', x - 0.55, -6, z + 0.55, x + 0.55, h, z - 0.55);
+      b('ground', -2, -2, -13.8, 2, 0.8, -18);
+    },
+    goal: { c: [0, 1.7, -16], s: [4, 2, 2.4] },
+    demo() {
+      const j1 = hopTo(V(0, E, 0), V(0, 0.4 + E, -4));
+      const j2 = hopTo(j1.end, V(0, 0.8 + E, -6.6));
+      const j3 = hopTo(j2.end, V(0, 1.2 + E, -9.2));
+      const j4 = hopTo(j3.end, V(0, 0.8 + E, -11.8), { vy: 2.0 });
+      const j5 = hopTo(j4.end, V(0, 0.8 + E, -14.8));
+      const s = run({ from: j5.end, to: V(0, 0.8 + E, -16), speed: 2.5 });
+      return sequence([...j1.segs, ...j2.segs, ...j3.segs, ...j4.segs, ...j5.segs, ...finish(s)]);
+    },
+  },
+  {
     title: 'Ledge grabs',
     lines: [
       'This ledge is far and high. Most jumps fall short, and that is fine.',
-      'As you come in low, reach for the top edge, push down on it, and climb up.',
+      'Touching anything stops your fall, so as you come in low, slap the top edge and push down to climb up.',
       'Any surface your hand touches mid-air can catch you.',
     ],
     challenge: 'Jump, catch the ledge, and pull yourself up.',
@@ -240,8 +344,8 @@ export const LESSONS = [
   {
     title: 'Slippery surfaces',
     lines: [
-      'Ice slides out from under slow, sideways pushes.',
-      'Use fast, firm, DOWNWARD slaps: pushing down still grips.',
+      'On ice, a planted hand slides with any sideways or backward pull.',
+      'Use fast, firm, DOWNWARD slaps: pushing straight down still grips.',
       'Slap down hard to get up the icy steps.',
     ],
     challenge: 'Cross the ice and climb the steps.',
@@ -284,10 +388,47 @@ export const LESSONS = [
       const b2 = run({ from: j.end, to: V(-0.4, E, -13.8), speed: 3 });
       const w = wallRun({ from: V(-0.75, E + 0.05, -13.8), to: V(-0.75, E + 0.05, -20.2), wallX: -1.2, side: -1 });
       const c0 = run({ from: V(-0.2, E, -20.2), to: V(0, E, -22.5), speed: 3 });
-      const c = climb({ from: V(0, E, -22.5), to: V(0, 2.95, -22.5), axis: 'z', value: -23, normal: V(0, 0, 1) });
+      const c = climb({ from: V(0, E, -22.5), to: V(0, 2.95, -22.5), axis: 'z', value: -23, normal: V(0, 0, 1), topY: 2.8 });
       const o = run({ from: V(0, 2.95, -22.5), to: V(0, 2.8 + E, -26), speed: 2.5, reach: 0.6, floorAt: () => 2.8 });
       return sequence([...j.segs, b2, w, c0, c, ...finish(o)]);
     },
+  },
+  {
+    title: 'Playground',
+    free: true,
+    lines: [
+      'Free play: no timer and no ghost. Practise anything you like.',
+      'Left: pillars of every height and an ice rink. Middle: a chimney and a low tunnel.',
+      'Right: steps, an inside corner, a ledge wall and a tree.',
+    ],
+    challenge: 'Explore. There is no goal here. Press A to go back to lesson 1.',
+    build(b) {
+      b('ground', -16, -2, 6, 16, 0, -27);
+      // Steps
+      b('wood', 3, 0, 0, 5, 0.5, -2);
+      b('wood', 5, 0, 0, 7, 1.0, -2);
+      b('wood', 7, 0, 0, 9, 1.5, -2);
+      // Pillars of every height
+      [[-12, 1.2], [-10, 2.2], [-8, 3.4], [-6, 5]].forEach(([x, h]) => b('stone', x - 0.3, 0, -5.7, x + 0.3, h, -6.3));
+      // Inside corner tower
+      b('stone', 3, 0, -9, 10, 6, -12);
+      b('wall', 8, 0, -5, 10, 6, -9);
+      // Chimney
+      b('wall', -3.2, 0, -14, -2.6, 6, -17);
+      b('wall', -1.2, 0, -14, -0.6, 6, -17);
+      // Ledge wall
+      b('stone', 3, 0, -18, 7, 2.2, -23);
+      // Low tunnel
+      b('stone', -2.5, 1.0, -20, 2.5, 1.6, -24);
+      b('wall', -2.5, 0, -20, -2, 1.0, -24);
+      b('wall', 2, 0, -20, 2.5, 1.0, -24);
+      // Ice rink
+      b('ice', -15, -2, -17, -6, 0.04, -25);
+      // Tree
+      tree(b, 12, -20);
+    },
+    goal: null,
+    demo: () => null,
   },
 ];
 
@@ -303,9 +444,12 @@ export function buildLessons() {
       visuals.push({ kind, min, max });
       if (!s.deco) boxes.push({ min, max, slip: s.slip, kind });
     });
-    const gc = new THREE.Vector3(...L.goal.c).add(origin);
-    const gs = new THREE.Vector3(...L.goal.s);
-    const goal = { min: gc.clone().addScaledVector(gs, -0.5), max: gc.clone().addScaledVector(gs, 0.5), center: gc, size: gs };
+    let goal = null;
+    if (L.goal) {
+      const gc = new THREE.Vector3(...L.goal.c).add(origin);
+      const gs = new THREE.Vector3(...L.goal.s);
+      goal = { min: gc.clone().addScaledVector(gs, -0.5), max: gc.clone().addScaledVector(gs, 0.5), center: gc, size: gs };
+    }
     let lowest = Infinity;
     for (const b of boxes) lowest = Math.min(lowest, b.max.y);
     return {

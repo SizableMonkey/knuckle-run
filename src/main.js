@@ -87,7 +87,8 @@ function boxEdges(list) {
   return new THREE.LineSegments(g, edgeMat);
 }
 
-const BEST_KEY = 'knuckle-run-best';
+// Best times, keyed by lesson title (v2: the physics changed, so older times are not comparable).
+const BEST_KEY = 'knuckle-run-best-v2';
 let best = {};
 try { best = JSON.parse(localStorage.getItem(BEST_KEY) || '{}') || {}; } catch (e) { best = {}; }
 const saveBest = () => { try { localStorage.setItem(BEST_KEY, JSON.stringify(best)); } catch (e) { /* storage blocked */ } };
@@ -103,17 +104,19 @@ for (const L of lessons) {
   group.add(boxEdges(L.visuals.filter((v) => v.kind !== 'leaves')));
 
   // Goal ring + glow column
-  const gs = L.goal.size, gc = L.goal.center;
-  const ringR = Math.min(gs.x, gs.y) * 0.38;
-  const ring = new THREE.Mesh(new THREE.TorusGeometry(ringR, 0.05, 8, 40), new THREE.MeshBasicMaterial({ color: 0xffd23f, fog: false }));
-  ring.position.copy(gc);
-  const col = new THREE.Mesh(
-    new THREE.CylinderGeometry(ringR * 0.9, ringR * 0.9, gs.y, 24, 1, true),
-    new THREE.MeshBasicMaterial({ color: 0xffe680, transparent: true, opacity: 0.18, side: THREE.DoubleSide, depthWrite: false })
-  );
-  col.position.copy(gc);
-  group.add(ring, col);
-  L.ring = ring;
+  if (L.goal) {
+    const gs = L.goal.size, gc = L.goal.center;
+    const ringR = Math.min(gs.x, gs.y) * 0.38;
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(ringR, 0.05, 8, 40), new THREE.MeshBasicMaterial({ color: 0xffd23f, fog: false }));
+    ring.position.copy(gc);
+    const col = new THREE.Mesh(
+      new THREE.CylinderGeometry(ringR * 0.9, ringR * 0.9, gs.y, 24, 1, true),
+      new THREE.MeshBasicMaterial({ color: 0xffe680, transparent: true, opacity: 0.18, side: THREE.DoubleSide, depthWrite: false })
+    );
+    col.position.copy(gc);
+    group.add(ring, col);
+    L.ring = ring;
+  }
 
   // Instruction board
   const panel = new Panel(1.6, 1.2, 640);
@@ -143,14 +146,14 @@ for (const L of lessons) {
 }
 
 function drawLessonPanel(L) {
-  const b = best[L.index];
+  const b = best[L.title];
   L.panel.draw((ctx, W, H) => {
     const pad = 44;
     ctx.fillStyle = 'rgba(18, 28, 48, 0.9)';
     roundRect(ctx, 0, 0, W, H, 36); ctx.fill();
     ctx.fillStyle = '#ffb347';
     ctx.font = 'bold 30px system-ui, sans-serif';
-    ctx.fillText(`LESSON ${L.index + 1} OF ${lessons.length}`, pad, 66);
+    ctx.fillText(L.free ? 'FREE PLAY' : `LESSON ${L.index + 1} OF ${lessons.filter((x) => !x.free).length}`, pad, 66);
     if (b != null) {
       ctx.textAlign = 'right';
       ctx.fillStyle = b <= L.par ? '#ffd23f' : '#9fd3a0';
@@ -173,16 +176,16 @@ function drawLessonPanel(L) {
     roundRect(ctx, pad - 12, y - 34, W - pad * 2 + 24, 104, 16); ctx.fill();
     ctx.fillStyle = '#ffd23f';
     ctx.font = 'bold 30px system-ui, sans-serif';
-    ctx.fillText('CHALLENGE', pad, y);
+    ctx.fillText(L.free ? 'PLAYGROUND' : 'CHALLENGE', pad, y);
     ctx.fillStyle = '#ffffff';
     ctx.font = '30px system-ui, sans-serif';
-    wrap(ctx, `${L.challenge}  Par: ${L.par} s.`, pad, y + 40, W - pad * 2, 38);
+    wrap(ctx, L.free ? L.challenge : `${L.challenge}  Par: ${L.par} s.`, pad, y + 40, W - pad * 2, 38);
     ctx.font = '24px system-ui, sans-serif';
     ctx.fillStyle = '#9fb3cc';
     const foot = H - 74;
     if (L.tip) wrap(ctx, L.tip, pad, foot - 40, W - pad * 2, 30);
-    ctx.fillText('Ghost hands show the move (yellow = touching).  A next · X back · B/Y restart', pad, foot);
-    ctx.fillText('Left stick click: ghost on/off · Right stick: snap turn', pad, foot + 34);
+    ctx.fillText('A next · X back · B/Y restart · Right stick: snap turn', pad, foot);
+    ctx.fillText('Left stick click: ghost on/off · Right stick click: ghost slow-mo', pad, foot + 34);
   });
 }
 
@@ -266,18 +269,41 @@ function spawnRing(p, n) {
   r.userData.t = 1;
 }
 
-let ghostOn = true, ghostT = 0;
+// Your own hand plants: a dot where each hand landed, coloured by how fast it hit
+// (blue = soft, yellow = good, orange = hard). Fades over two seconds.
+const marks = [];
+for (let i = 0; i < 16; i++) {
+  const m = new THREE.Mesh(new THREE.CircleGeometry(0.045, 18), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0, side: THREE.DoubleSide, depthWrite: false }));
+  m.userData.t = 0;
+  scene.add(m);
+  marks.push(m);
+}
+let markIdx = 0;
+function spawnMark(p, n, speed) {
+  const m = marks[markIdx++ % marks.length];
+  m.position.copy(p).addScaledVector(n, -0.055);
+  m.quaternion.setFromUnitVectors(Z, n);
+  m.material.color.setHex(speed < 1.2 ? 0x7fb8ff : speed < 3 ? 0xffd23f : 0xff8a3d);
+  m.userData.t = 1;
+}
+function updateMarks(dt) {
+  for (const m of marks) {
+    if (m.userData.t > 0) { m.userData.t -= dt * 0.5; m.material.opacity = Math.max(0, m.userData.t) * 0.85; }
+  }
+}
+
+let ghostOn = true, ghostT = 0, ghostSpeed = 1;
 const prevContact = [false, false];
 const _gp = new THREE.Vector3(), _look = new THREE.Vector3();
 function updateGhost(dt) {
   const L = lessons[cur];
-  ghost.visible = ghostOn;
+  ghost.visible = ghostOn && !!L.ghost;
   for (const r of rings) {
     if (r.userData.t > 0) { r.userData.t -= dt * 1.2; r.material.opacity = Math.max(0, r.userData.t) * 0.9; r.scale.setScalar(1 + (1 - r.userData.t) * 0.8); }
   }
-  if (!ghostOn) return;
+  if (!ghost.visible) return;
   const D = L.ghost.duration;
-  ghostT += dt;
+  ghostT += dt * ghostSpeed;
   if (ghostT > D + 0.6) { ghostT = 0; prevContact[0] = prevContact[1] = false; }
   const f = L.ghost.frame(Math.min(ghostT, D));
   const nf = L.ghost.frame(Math.min(ghostT + 0.15, D));
@@ -325,14 +351,14 @@ function complete() {
   const L = lessons[cur];
   state = 'done';
   finalTime = (performance.now() - startTime) / 1000;
-  const prev = best[cur];
-  if (prev == null || finalTime < prev) { best[cur] = finalTime; saveBest(); }
+  const prev = best[L.title];
+  if (prev == null || finalTime < prev) { best[L.title] = finalTime; saveBest(); }
   const star = finalTime <= L.par;
   drawLessonPanel(L);
   sfx.chime(star);
-  const last = cur === lessons.length - 1;
+  const next = lessons[(cur + 1) % lessons.length];
   showToast(star ? `★ ${finalTime.toFixed(1)} s — under par!` : `Done in ${finalTime.toFixed(1)} s`,
-    last ? `Course complete! B to retry, X to go back` : (star ? 'Press A for the next lesson' : `Par is ${L.par} s · B to retry · A for next`), 5);
+    next.free ? 'Course complete! A for the Playground · B to retry' : (star ? 'Press A for the next lesson' : `Par is ${L.par} s · B to retry · A for next`), 5);
 }
 
 // ---------- XR controllers ----------
@@ -385,6 +411,7 @@ function xrUpdate(dt, frame) {
   if (pressed('left', 4)) loadLesson(cur - 1);
   if (pressed('right', 5) || pressed('left', 5)) { respawn(); sfx.whoosh(); }
   if (pressed('left', 3)) { ghostOn = !ghostOn; ghostT = 0; }
+  if (pressed('right', 3)) toggleSlowMo();
   if (gr) {
     const ax = gr.userData.src.gamepad.axes[2] || 0;
     if (turnReady && Math.abs(ax) > 0.7) { loco.turn(ax > 0 ? -Math.PI / 4 : Math.PI / 4, headLocal); turnReady = false; }
@@ -393,12 +420,14 @@ function xrUpdate(dt, frame) {
 
   if (needSpawn) respawn();
   loco.step(dt, headLocal, locals);
+  const L = lessons[cur];
 
   for (const e of loco.events) {
     if (e.type === 'tap') {
       sfx.tap(e.speed, e.slip);
       pulse(e.hand === 0 ? 'left' : 'right', Math.min(1, 0.15 + e.speed * 0.12), 25);
-      if (state === 'ready') { state = 'running'; startTime = performance.now(); }
+      spawnMark(e.at, e.normal, e.speed);
+      if (state === 'ready' && !L.free) { state = 'running'; startTime = performance.now(); }
     }
   }
 
@@ -418,9 +447,8 @@ function xrUpdate(dt, frame) {
   }
 
   // Goal / fall checks
-  const L = lessons[cur];
   const h = loco.head;
-  if (state !== 'done' && h.x > L.goal.min.x && h.x < L.goal.max.x && h.y > L.goal.min.y && h.y < L.goal.max.y && h.z > L.goal.min.z && h.z < L.goal.max.z) {
+  if (L.goal && state !== 'done' && h.x > L.goal.min.x && h.x < L.goal.max.x && h.y > L.goal.min.y && h.y < L.goal.max.y && h.z > L.goal.min.z && h.z < L.goal.max.z) {
     if (state === 'ready') startTime = performance.now();
     complete();
   }
@@ -447,11 +475,17 @@ function drawWatch() {
     ctx.font = 'bold 22px system-ui, sans-serif';
     ctx.fillText(`launch ${loco.lastLaunch.toFixed(1)}`, 14, 84);
     ctx.fillStyle = '#dfe8f5';
-    ctx.fillText(`${t.toFixed(1)} s`, 14, 110);
+    const L = lessons[cur];
+    ctx.fillText(L.free ? 'free play' : `${t.toFixed(1)} s`, 14, 110);
     ctx.textAlign = 'right';
     ctx.fillStyle = '#9fb3cc';
-    ctx.fillText(`L${cur + 1}`, W - 14, 110);
+    ctx.fillText(L.free ? 'PG' : `L${cur + 1}`, W - 14, 110);
   });
+}
+
+function toggleSlowMo() {
+  ghostSpeed = ghostSpeed === 1 ? 0.4 : 1;
+  showToast(ghostSpeed === 1 ? 'Ghost: normal speed' : 'Ghost: slow motion', 'Right stick click to switch', 1.6);
 }
 
 // ---------- Desktop preview (mouse look + WASD fly) ----------
@@ -469,6 +503,7 @@ window.addEventListener('keydown', (e) => {
   if (e.code === 'KeyN') loadLesson(cur + 1);
   if (e.code === 'KeyP') loadLesson(cur - 1);
   if (e.code === 'KeyG') { ghostOn = !ghostOn; ghostT = 0; }
+  if (e.code === 'KeyM') toggleSlowMo();
   if (/^Digit[0-9]$/.test(e.code)) loadLesson((+e.code.slice(5) + 9) % 10);
 });
 window.addEventListener('keyup', (e) => { keys[e.code] = false; });
@@ -498,7 +533,8 @@ renderer.setAnimationLoop((time, frame) => {
   if (renderer.xr.isPresenting && frame) xrUpdate(dt, frame);
   else desktopUpdate(dt);
   updateGhost(dt);
-  for (const L of lessons) L.ring.rotation.y += dt * 0.8;
+  updateMarks(dt);
+  for (const L of lessons) if (L.ring) L.ring.rotation.y += dt * 0.8;
   if (toast.mesh.visible && performance.now() > toastUntil) toast.mesh.visible = false;
   renderer.render(scene, camera);
 });
@@ -537,6 +573,7 @@ renderer.xr.addEventListener('sessionstart', () => {
   camera.rotation.set(0, 0, 0);
   needSpawn = true;
   showToast('Knuckle Run', 'Raise your hands, read the board on your left, copy the ghost.', 5);
+  ghostT = 0;
 });
 renderer.xr.addEventListener('sessionend', () => {
   document.body.classList.remove('in-vr');
@@ -548,4 +585,4 @@ loadLesson(0);
 renderer.xr.addEventListener('sessionstart', () => sfx.unlock());
 
 // Hooks for automated testing.
-window.game = { THREE, loco, lessons, loadLesson, get cur() { return cur; }, respawn, headLocal, LESSONS, renderer, scene, camera, dolly, ghost, rings };
+window.game = { THREE, loco, lessons, loadLesson, get cur() { return cur; }, respawn, headLocal, LESSONS, renderer, scene, camera, dolly, ghost, rings, marks, spawnMark, toggleSlowMo, get ghostSpeed() { return ghostSpeed; } };

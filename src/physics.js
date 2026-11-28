@@ -1,9 +1,19 @@
 // Arm-swing locomotion: your hands push against the world and the world pushes you back.
-// All collision geometry is axis-aligned boxes: { min: Vector3, max: Vector3, slip: 0..1 }.
+// The hand and velocity rules are a port of GorillaLocomotion (Another Axiom, MIT License, see
+// THIRD-PARTY-NOTICES.md), adapted to a world made of axis-aligned boxes: { min, max, slip: 0..1 }.
+//
+// How it behaves (same as the original):
+// - A hand that hits a surface sticks where it hit. While it stays stuck, moving the hand moves YOU instead.
+// - A stuck hand stays stuck only while it keeps pressing into the surface. Lift or drag it away and it lets go.
+// - Touching anything kills your current velocity, so grabbing a wall mid-air stops you dead.
+// - Every frame a hand is touching, your velocity is set to the average of the last few frames x jumpMultiplier
+//   (capped at maxJumpSpeed). So when you let go you keep, and slightly boost, the speed your arms gave you.
 import * as THREE from 'three';
 
 const _n = new THREE.Vector3();
 const _p = new THREE.Vector3();
+const _rem = new THREE.Vector3();
+const EPS = 2e-5; // penetration that counts as "touching"
 
 // Penetration of a sphere into a box. Returns depth (0 = no contact) and writes the push-out normal.
 export function spherePen(c, r, b, outN) {
@@ -54,33 +64,83 @@ export function resolveSphere(c, r, boxes, out) {
   return out.hit;
 }
 
+function maxPen(c, r, boxes) {
+  let best = 0;
+  for (let i = 0; i < boxes.length; i++) {
+    const d = spherePen(c, r, boxes[i], _n);
+    if (d > best) best = d;
+  }
+  return best;
+}
+
+function makeSweep() {
+  return { end: new THREE.Vector3(), normal: new THREE.Vector3(0, 1, 0), slip: 0, box: null };
+}
+
+// Move a sphere from `start` along `move`. If it touches anything, stop at the first contact, slide a little
+// along the surface, and report where it ended up (GorillaLocomotion's IterativeCollisionSphereCast).
+function sweep(start, r, move, boxes, singleHand, slideFactor, out, hit) {
+  let lo = 0, hi = -1;
+  if (maxPen(start, r, boxes) > EPS) hi = 0;
+  else {
+    const steps = Math.min(32, Math.max(1, Math.ceil(move.length() / (r * 0.5))));
+    for (let k = 1; k <= steps; k++) {
+      const t = k / steps;
+      if (maxPen(_p.copy(start).addScaledVector(move, t), r, boxes) > EPS) { hi = t; break; }
+      lo = t;
+    }
+    if (hi < 0) return false;
+    for (let it = 0; it < 10; it++) {
+      const mid = (lo + hi) * 0.5;
+      if (maxPen(_p.copy(start).addScaledVector(move, mid), r, boxes) > EPS) hi = mid; else lo = mid;
+    }
+  }
+  const end = out.end.copy(start).addScaledVector(move, hi);
+  resolveSphere(end, r, boxes, hit);
+  end.add(hit.push);
+  if (hit.push.lengthSq() > 1e-14) out.normal.copy(hit.push).normalize();
+  out.box = hit.box;
+  out.slip = (hit.box && hit.box.slip) || 0;
+  // Slide along the surface by a fraction of the movement that was left over.
+  const slip = out.slip > 0 ? out.slip : (singleHand ? 0.001 : slideFactor);
+  _rem.copy(start).add(move).sub(end);
+  _rem.addScaledVector(out.normal, -_rem.dot(out.normal)).multiplyScalar(slip);
+  if (_rem.lengthSq() > 1e-12) {
+    end.add(_rem);
+    if (resolveSphere(end, r, boxes, hit)) end.add(hit.push);
+  }
+  return true;
+}
+
 function makeHand() {
   return {
-    anchored: false,
+    touching: false,
+    anchored: false,       // same as touching (kept for the renderer)
     armed: false,          // false until the hand has been outside geometry once (avoids pop-ups on spawn)
-    anchor: new THREE.Vector3(),
+    last: new THREE.Vector3(),
+    prevLocal: new THREE.Vector3(),
+    vis: new THREE.Vector3(), // where to draw the hand
     normal: new THREE.Vector3(0, 1, 0),
     slip: 0,
-    last: new THREE.Vector3(),
     valid: false,
-    vis: new THREE.Vector3(), // where to draw the hand
   };
 }
 
 export const DEFAULTS = {
-  gravity: -9.8,
+  gravity: -9.81,
   handR: 0.06,
   bodyR: 0.24,
-  bodyDrop: 0.22,      // body sphere sits this far below the eyes
-  jumpMul: 1.15,       // speed boost when you let go of everything
-  boostMin: 1.5,       // only boost launches faster than this (m/s)
-  maxJump: 6.5,        // launch speed cap (m/s)
+  bodyDrop: 0.22,        // body sphere sits this far below the eyes
+  velocityHistory: 3,    // frames averaged for your velocity
+  velocityLimit: 0.3,    // m/s: slower than this and touching just stops you
+  jumpMultiplier: 1.1,
+  maxJumpSpeed: 6.5,     // m/s
+  maxArmLength: 1.5,
+  unStickDistance: 1.0,
+  slideFactor: 0.03,     // how much hands slide when both are planted
   maxSpeed: 12,
-  releaseDist: 0.012,  // lift a hand this far off a surface to let go
-  maxStretch: 0.35,
-  histLen: 5,          // frames averaged for launch velocity
-  groundFriction: 2.5,
-  maxCorrection: 0.6,  // per-frame body move from hands (guards against tracking glitches)
+  groundFriction: 2.5,   // body sliding on the ground with no hands down
+  maxCorrection: 0.6,    // per-frame body move from hands (guards against tracking glitches)
 };
 
 export class Locomotion {
@@ -90,26 +150,42 @@ export class Locomotion {
     this.vel = new THREE.Vector3();
     this.yaw = 0;
     this.hands = [makeHand(), makeHand()];
-    this.hist = [];
-    this.wasAnchored = false;
+    this.hist = Array.from({ length: this.p.velocityHistory }, () => new THREE.Vector3());
+    this.histIdx = 0;
+    this.avg = new THREE.Vector3();
+    this.lastPos = new THREE.Vector3();
     this.boxes = [];
     this.head = new THREE.Vector3();
     this.bodyGrounded = false;
+    this.groundSlip = 0;
     this.lastLaunch = 0;
     this.events = [];
-    this._prev = new THREE.Vector3();
     this._T = new THREE.Vector3();
     this._S = new THREE.Vector3();
-    this._d = new THREE.Vector3();
+    this._m = new THREE.Vector3();
     this._c = new THREE.Vector3();
-    this._corr = new THREE.Vector3();
+    this._first = [new THREE.Vector3(), new THREE.Vector3()];
     this._hit = makeHit();
-    this._from = new THREE.Vector3();
+    this._sw = makeSweep();
   }
 
   toWorld(local, out) {
     const c = Math.cos(this.yaw), s = Math.sin(this.yaw);
     return out.set(local.x * c + local.z * s, local.y, -local.x * s + local.z * c).add(this.pos);
+  }
+
+  // Hand position in the world, kept within arm's reach of the head.
+  handTarget(local, out) {
+    this.toWorld(local, out);
+    const d = this._c.subVectors(out, this.head);
+    if (d.length() > this.p.maxArmLength) out.copy(this.head).add(d.setLength(this.p.maxArmLength));
+    return out;
+  }
+
+  resetHistory() {
+    for (const v of this.hist) v.set(0, 0, 0);
+    this.avg.set(0, 0, 0);
+    this.lastPos.copy(this.pos);
   }
 
   // Put the eyes at `spawn + eye height`, facing `yaw`.
@@ -120,141 +196,161 @@ export class Locomotion {
     const hz = -headLocal.x * s + headLocal.z * c;
     this.pos.set(spawn.x - hx, spawn.y + eye - headLocal.y, spawn.z - hz);
     this.vel.set(0, 0, 0);
-    this.hist.length = 0;
-    this.wasAnchored = false;
+    this.resetHistory();
     this.lastLaunch = 0;
-    for (const h of this.hands) { h.anchored = false; h.armed = false; h.valid = false; }
+    for (const h of this.hands) { h.touching = h.anchored = false; h.armed = false; h.valid = false; }
     this.toWorld(headLocal, this.head);
   }
 
-  // Rotate the rig around the head (snap turn).
+  // Rotate the rig around the head (snap turn). Velocity turns with you.
   turn(angle, headLocal) {
     const before = this.toWorld(headLocal, new THREE.Vector3());
     this.yaw += angle;
     const after = this.toWorld(headLocal, new THREE.Vector3());
     this.pos.add(before.sub(after));
-    for (const h of this.hands) { h.anchored = false; h.armed = false; h.valid = false; }
+    const c = Math.cos(angle), s = Math.sin(angle);
+    const rot = (v) => v.set(v.x * c + v.z * s, v.y, -v.x * s + v.z * c);
+    rot(this.vel); rot(this.avg); this.hist.forEach(rot);
+    this.lastPos.copy(this.pos);
+    for (const h of this.hands) { h.touching = h.anchored = false; h.valid = false; }
   }
 
-  anyAnchored() { return this.hands[0].anchored || this.hands[1].anchored; }
+  anyAnchored() { return this.hands[0].touching || this.hands[1].touching; }
+
+  // Push the body sphere out of the world and stop velocity going into what it hit.
+  bodyCollide(headLocal) {
+    const P = this.p, hit = this._hit;
+    this.toWorld(headLocal, this.head);
+    this._S.copy(this.head); this._S.y -= P.bodyDrop;
+    if (!resolveSphere(this._S, P.bodyR, this.boxes, hit)) return;
+    this.pos.add(hit.push);
+    const pn = this._c.copy(hit.push).normalize();
+    const vn = this.vel.dot(pn);
+    if (vn < 0) this.vel.addScaledVector(pn, -vn);
+    if (pn.y > 0.6) { this.bodyGrounded = true; this.groundSlip = hit.box.slip || 0; }
+    this.toWorld(headLocal, this.head);
+  }
 
   step(dt, headLocal, handLocals) {
-    const P = this.p, boxes = this.boxes, hit = this._hit;
+    const P = this.p, boxes = this.boxes, hit = this._hit, sw = this._sw, r = P.handR;
+    dt = Math.max(dt, 1e-4);
     this.events.length = 0;
-    this._prev.copy(this.pos);
+    const wasAny = this.anyAnchored();
 
-    // 1. Free flight when no hand is holding on.
-    if (!this.anyAnchored()) {
-      this.vel.y += P.gravity * dt;
-      this.pos.addScaledVector(this.vel, dt);
+    // 1. Rigidbody: gravity and momentum (Unity runs physics before Update).
+    this.bodyGrounded = false;
+    this.vel.y += P.gravity * dt;
+    this.pos.addScaledVector(this.vel, dt);
+    this.bodyCollide(headLocal);
+    if (this.bodyGrounded && !wasAny) {
+      const f = Math.exp(-P.groundFriction * (1 - this.groundSlip * 0.85) * dt);
+      this.vel.x *= f; this.vel.z *= f;
     }
 
-    // 2. Hands.
-    const corr = this._corr.set(0, 0, 0);
-    let n = 0;
+    // 2. Hands, first pass: how far do the hands move the body?
+    const first = this._first;
+    const colliding = [false, false];
+    const bias = 2 * 9.8 * dt * dt; // a tiny downward nudge so a hand resting on the floor stays planted
+    for (let i = 0; i < 2; i++) {
+      const h = this.hands[i];
+      first[i].set(0, 0, 0);
+      const local = handLocals[i];
+      if (!local) { h.valid = false; h.touching = h.anchored = false; continue; }
+      const cur = this.handTarget(local, this._T);
+      if (!h.valid) { h.last.copy(cur); h.prevLocal.copy(local); h.valid = true; h.touching = false; continue; }
+      if (!h.armed) {
+        if (maxPen(cur, r, boxes) <= EPS) h.armed = true;
+        h.prevLocal.copy(local);
+        continue;
+      }
+      const move = this._m.subVectors(cur, h.last);
+      move.y -= bias;
+      if (sweep(h.last, r, move, boxes, true, P.slideFactor, sw, hit)) {
+        if (h.touching) {
+          // Slippery surfaces: a planted hand slides with part of its sideways motion (pushing straight in still grips).
+          if (h.slip > 0) {
+            // Use the arm's own motion (not the body's drift) to decide how far the hand slides.
+            const c = Math.cos(this.yaw), s = Math.sin(this.yaw);
+            const lx = local.x - h.prevLocal.x, lz = local.z - h.prevLocal.z;
+            const d = this._c.set(lx * c + lz * s, local.y - h.prevLocal.y, -lx * s + lz * c);
+            d.addScaledVector(h.normal, -d.dot(h.normal)).multiplyScalar(h.slip);
+            h.last.add(d);
+          }
+          first[i].subVectors(h.last, cur);
+        } else {
+          first[i].subVectors(sw.end, cur);
+          h.normal.copy(sw.normal); h.slip = sw.slip;
+          this.events.push({ type: 'tap', hand: i, speed: this._c.subVectors(cur, h.last).length() / dt, slip: sw.slip, normal: sw.normal.clone(), at: sw.end.clone() });
+        }
+        this.vel.set(0, 0, 0);
+        colliding[i] = true;
+      }
+      h.prevLocal.copy(local);
+    }
+
+    // Both hands down: average them (so you can grab with two hands). Otherwise add them.
+    const both = (colliding[0] || this.hands[0].touching) && (colliding[1] || this.hands[1].touching);
+    const move = this._m.addVectors(first[0], first[1]);
+    if (both) move.multiplyScalar(0.5);
+    if (move.length() > P.maxCorrection) move.setLength(P.maxCorrection);
+    if (move.lengthSq() > 0) {
+      this.pos.add(move);
+      this.bodyCollide(headLocal);
+    }
+    this.toWorld(headLocal, this.head);
+
+    // 3. Hands, final pass: where each hand ends up this frame.
     for (let i = 0; i < 2; i++) {
       const h = this.hands[i];
       const local = handLocals[i];
-      if (!local) { h.anchored = false; h.valid = false; continue; }
-      const T = this.toWorld(local, this._T);
-
-      if (h.anchored) {
-        const d = this._d.subVectors(T, h.anchor);
-        const along = d.dot(h.normal);
-        if (along > P.releaseDist || d.length() > P.maxStretch) {
-          h.anchored = false;
-          this.events.push({ type: 'release', hand: i });
-        } else {
-          if (h.slip > 0) {
-            // On slippery surfaces the anchor slides along with part of your sideways motion.
-            const lat = this._c.copy(d).addScaledVector(h.normal, -along).multiplyScalar(h.slip);
-            h.anchor.add(lat);
-            d.sub(lat);
-          }
-          const c = this._c.copy(d).negate();
-          if (along > 0) c.addScaledVector(h.normal, along); // never pull the body toward a surface
-          corr.add(c); n++;
-        }
-      }
-
-      if (!h.anchored) {
-        // Swept test from last frame's hand position so fast swings don't tunnel through thin geometry.
-        const from = h.valid ? this._from.copy(h.last) : this._from.copy(T);
-        if (!h.armed) {
-          if (!resolveSphere(T, P.handR, boxes, hit)) h.armed = true;
-        } else {
-          const dist = from.distanceTo(T);
-          const steps = Math.min(24, Math.max(1, Math.ceil(dist / (P.handR * 0.8))));
-          for (let k = 1; k <= steps; k++) {
-            const S = this._S.lerpVectors(from, T, k / steps);
-            if (resolveSphere(S, P.handR, boxes, hit)) {
-              h.anchored = true;
-              h.anchor.copy(S).add(hit.push);
-              h.normal.copy(hit.push).normalize();
-              h.slip = hit.box.slip || 0;
-              corr.add(this._c.subVectors(h.anchor, T)); n++;
-              this.events.push({ type: 'tap', hand: i, speed: dist / Math.max(dt, 1e-4), slip: h.slip, normal: h.normal.clone() });
-              break;
-            }
-          }
-        }
+      if (!local || !h.valid) continue;
+      const cur = this.handTarget(local, this._T);
+      if (!h.armed) { h.last.copy(cur); h.vis.copy(cur); continue; }
+      const mv = this._S.subVectors(cur, h.last);
+      if (sweep(h.last, r, mv, boxes, !both, P.slideFactor, sw, hit)) {
+        h.last.copy(sw.end);
+        if (!colliding[i]) { h.normal.copy(sw.normal); h.slip = sw.slip; }
+        colliding[i] = true;
+      } else {
+        h.last.copy(cur);
       }
     }
-    if (n > 0) {
-      corr.divideScalar(n);
-      if (corr.length() > P.maxCorrection) corr.setLength(P.maxCorrection);
-      this.pos.add(corr);
-    }
 
-    // 3. Body collision.
-    this.toWorld(headLocal, this.head);
-    this._S.copy(this.head); this._S.y -= P.bodyDrop;
-    this.bodyGrounded = false;
-    if (resolveSphere(this._S, P.bodyR, boxes, hit)) {
-      this.pos.add(hit.push);
-      const pn = this._c.copy(hit.push).normalize();
-      const vn = this.vel.dot(pn);
-      if (vn < 0) this.vel.addScaledVector(pn, -vn);
-      if (pn.y > 0.6) { this.bodyGrounded = true; this.groundSlip = hit.box.slip || 0; }
-      this.toWorld(headLocal, this.head);
-    }
+    // 4. Velocity: running average of how the body actually moved.
+    const N = this.hist.length;
+    this.histIdx = (this.histIdx + 1) % N;
+    const oldest = this.hist[this.histIdx];
+    const curVel = this._c.subVectors(this.pos, this.lastPos).divideScalar(dt);
+    this.avg.addScaledVector(curVel, 1 / N).addScaledVector(oldest, -1 / N);
+    oldest.copy(curVel);
+    this.lastPos.copy(this.pos);
 
-    // 4. Velocity: while holding on, it comes from how the hands moved you; on release, you launch.
-    const anchoredNow = this.anyAnchored();
-    if (anchoredNow) {
-      const fv = this._d.subVectors(this.pos, this._prev).divideScalar(Math.max(dt, 1e-4));
-      this.hist.push(fv.clone());
-      if (this.hist.length > P.histLen) this.hist.shift();
-      this.vel.copy(fv);
-      this.wasAnchored = true;
-    } else {
-      if (this.wasAnchored) {
-        const avg = this._d.set(0, 0, 0);
-        for (const v of this.hist) avg.add(v);
-        if (this.hist.length) avg.divideScalar(this.hist.length);
-        if (avg.length() > P.boostMin) avg.multiplyScalar(P.jumpMul);
-        if (avg.length() > P.maxJump) avg.setLength(P.maxJump);
-        this.vel.copy(avg);
-        this.lastLaunch = avg.length();
-        this.events.push({ type: 'launch', speed: this.lastLaunch });
-        this.hist.length = 0;
-        this.wasAnchored = false;
-      }
-      if (this.bodyGrounded) {
-        const f = Math.exp(-P.groundFriction * (1 - (this.groundSlip || 0) * 0.85) * dt);
-        this.vel.x *= f; this.vel.z *= f;
+    if (colliding[0] || colliding[1]) {
+      const a = this.avg.length();
+      if (a > P.velocityLimit) {
+        if (a * P.jumpMultiplier > P.maxJumpSpeed) this.vel.copy(this.avg).setLength(P.maxJumpSpeed);
+        else this.vel.copy(this.avg).multiplyScalar(P.jumpMultiplier);
       }
     }
-    if (this.vel.length() > P.maxSpeed) this.vel.setLength(P.maxSpeed);
 
-    // 5. Where to draw the hands next frame / where the swept test starts.
+    // 5. A hand that got left far behind (stuck on something while you moved away) lets go.
     for (let i = 0; i < 2; i++) {
       const h = this.hands[i];
-      if (!handLocals[i]) continue;
-      if (h.anchored) h.last.copy(h.anchor);
-      else this.toWorld(handLocals[i], h.last);
-      h.vis.copy(h.last);
-      h.valid = true;
+      if (!colliding[i] || !handLocals[i]) continue;
+      const cur = this.handTarget(handLocals[i], this._T);
+      if (cur.distanceTo(h.last) > P.unStickDistance) { h.last.copy(cur); colliding[i] = false; }
     }
+
+    for (let i = 0; i < 2; i++) {
+      const h = this.hands[i];
+      if (h.touching && !colliding[i]) this.events.push({ type: 'release', hand: i });
+      h.touching = h.anchored = colliding[i];
+      if (h.valid) h.vis.copy(h.last);
+    }
+    if (wasAny && !this.anyAnchored()) {
+      this.lastLaunch = this.vel.length();
+      this.events.push({ type: 'launch', speed: this.lastLaunch });
+    }
+    if (this.vel.length() > P.maxSpeed) this.vel.setLength(P.maxSpeed);
   }
 }

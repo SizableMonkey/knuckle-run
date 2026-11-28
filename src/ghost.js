@@ -88,29 +88,43 @@ export function wallRun({ from, to, speed = 3.6, T = 0.4, wallX, side = 1, bob =
 }
 
 // Climb a vertical face. `axis`/`value` locate the face; `normal` points out of it toward you.
-export function climb({ from, to, speed = 1.6, T = 0.55, axis = 'z', value, normal, spread = 0.22, reachUp = 0.4 }) {
+export function climb({ from, to, speed = 1.7, T = 0.38, axis = 'z', value, normal, spread = 0.22, reachUp = 0.4, topY = Infinity }) {
   const dur = from.distanceTo(to) / speed;
   const side = new THREE.Vector3().crossVectors(normal, UP).normalize();
   const body = lerpBody(from, to, dur);
   const mk = (sgn, phase) => ({
     phase, normal,
     offset: () => V(0, reachUp, 0).addScaledVector(side, sgn * spread).addScaledVector(normal, -1),
-    snap: (p) => { p[axis] = value + normal[axis] * HR; return p; },
+    snap: (p) => { p[axis] = value + normal[axis] * HR; p.y = Math.min(p.y, topY - HR); return p; },
   });
   return strokes({ body, dur, T, hands: [mk(-1, 0), mk(1, 0.5)] });
 }
 
+// Climb with each hand on its own face: the two sides of a pillar, or the two walls of an inside corner.
+// faces[i] = { normal, axis, value, offset } where offset is the hand's position relative to the head.
+export function faceClimb({ from, to, speed = 1.7, T = 0.38, faces, reachUp = 0.36, topY = Infinity }) {
+  const dur = from.distanceTo(to) / speed;
+  const body = lerpBody(from, to, dur);
+  const hands = faces.map((f, i) => ({
+    phase: i * 0.5, normal: f.normal,
+    offset: () => f.offset.clone().add(V(0, reachUp, 0)),
+    snap: (p) => { p[f.axis] = f.value + f.normal[f.axis] * HR; p.y = Math.min(p.y, topY - HR); return p; },
+  }));
+  return strokes({ body, dur, T, hands });
+}
+
 // Climb between two parallel walls, one hand on each.
-export function chimney({ from, to, speed = 1.5, T = 0.5, leftX, rightX, sway = 0.1 }) {
+export function chimney({ from, to, speed = 1.5, T = 0.5, leftX, rightX, sway = 0.1, topY = Infinity }) {
   const dur = from.distanceTo(to) / speed;
   const body = (t) => {
     const p = from.clone().lerp(to, Math.min(1, t / dur));
     p.x += Math.sin((t / T) * Math.PI) * sway;
     return p;
   };
+  const cap = (p) => { p.y = Math.min(p.y, topY - HR); return p; };
   const hands = [
-    { phase: 0, normal: V(1, 0, 0), offset: () => V(-1, 0.35, 0), snap: (p) => { p.x = leftX + HR; return p; } },
-    { phase: 0.5, normal: V(-1, 0, 0), offset: () => V(1, 0.35, 0), snap: (p) => { p.x = rightX - HR; return p; } },
+    { phase: 0, normal: V(1, 0, 0), offset: () => V(-1, 0.35, 0), snap: (p) => { p.x = leftX + HR; return cap(p); } },
+    { phase: 0.5, normal: V(-1, 0, 0), offset: () => V(1, 0.35, 0), snap: (p) => { p.x = rightX - HR; return cap(p); } },
   ];
   return strokes({ body, dur, T, hands });
 }
@@ -181,8 +195,8 @@ export function fly({ from, vel, landY, g = 9.8, dur: fixedDur }) {
 }
 
 // Run, flick, fly: returns segments plus where you land.
-export function runJump({ from, takeoff, speed = 4, vy = 2.6, landY, T = 0.36, boost = 1.15, untilZ }) {
-  const r = run({ from, to: takeoff, speed, T });
+export function runJump({ from, takeoff, speed = 4, vy = 2.6, landY, T = 0.36, boost = 1.1, untilZ, reach = 0.38 }) {
+  const r = run({ from, to: takeoff, speed, T, reach });
   const dir = takeoff.clone().sub(from);
   const p = pushOff({ at: takeoff, dir, floorY: takeoff.y - EYE, speed, vy });
   const vel = dir.setY(0).normalize().multiplyScalar(speed * boost).setY(vy * boost);
